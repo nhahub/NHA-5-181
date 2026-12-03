@@ -1,0 +1,452 @@
+{
+  "name": "W5_approvals",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        96
+      ],
+      "id": "641ddc07-7b08-424e-aee5-1b5ac112d78e",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with picked as (\n  select e0.id from system.exceptions e0\n  where e0.status = 'awaiting_approval'\n    and not exists (select 1 from system.approvals a where a.exception_id = e0.id)\n  order by e0.created_at\n  for update skip locked\n  limit 1\n), ins as (\n  insert into system.approvals (exception_id, status, channel)\n  select id, 'pending', 'telegram' from picked\n  returning id, exception_id\n)\nselect i.id as approval_id, e.id, e.type, e.ref_key, e.amount, e.decision, e.recommended_action, e.payload\nfrom ins i join system.exceptions e on e.id = i.exception_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        176,
+        96
+      ],
+      "id": "14aab496-5710-4443-bc76-17b678283854",
+      "name": "Claim Approval",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select value #>> '{}' as value from system.settings where tenant_id = 'demo' and key = 'owner_telegram_id';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        400,
+        96
+      ],
+      "id": "8ddc84ce-03d9-4a70-b4e7-54d281476ef5",
+      "name": "Get Owner ID (Approval)",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "chatId": "={{ $('Get Owner ID (Approval)').item.json.value }}",
+        "message": "==طلب موافقة جديد\nالنوع: {{ String($('Claim Approval').item.json.type).replace(/_/g, ' ') }}\nالمبلغ: {{ $('Claim Approval').item.json.amount }} جنيه\nالإجراء المقترح: {{ String($('Claim Approval').item.json.decision).replace(/_/g, ' ') }}\nالمرجع: {{ String($('Claim Approval').item.json.ref_key).replace(/_/g, ' ') }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve",
+            "disapproveLabel": "Reject"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "resumeAmount": "={{ $('Get Timeout').item.json.minutes }}",
+              "resumeUnit": "minutes"
+            }
+          },
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        848,
+        96
+      ],
+      "id": "d344ffee-f66c-4ec0-86f0-6c65e4a1d2fd",
+      "name": "Ask Owner",
+      "webhookId": "341e7afa-e0d1-416d-b662-6313082df516",
+      "credentials": {
+        "telegramApi": {
+          "id": "rDmryyOVgvETsniF",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "2bc69cac-2aeb-492e-8218-1a90d66fae87",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1296,
+        0
+      ],
+      "id": "339de0ff-3e31-4d60-8ae4-c53d94f72209",
+      "name": "Approved?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with a as (\n  update system.approvals\n  set status = 'approved', decided_by = 'StoreOwner_TG', decided_at = now()\n  where id = $1::uuid\n  returning id\n), e as (\n  update system.exceptions\n  set status = 'executing'\n  where id = $2::uuid\n  returning id\n)\ninsert into system.decision_ledger (exception_id, step, actor, summary, reason)\nvalues ($2::uuid, 'Owner Approval', 'human',\n  'Approved by store owner via Telegram',\n  'Owner approved ' || $3 || ' for reference ' || $4)\nreturning id, step, actor;",
+        "options": {
+          "queryReplacement": "={{ $('Claim Approval').item.json.approval_id }}, {{ $('Claim Approval').item.json.id }}, {{ $('Claim Approval').item.json.decision }}, {{ $('Claim Approval').item.json.ref_key }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1520,
+        -96
+      ],
+      "id": "10e02af7-cb50-46c0-901e-c1c62eff3c8e",
+      "name": "Mark Approved",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with a as (\n  update system.approvals\n  set status = 'rejected', decided_by = 'StoreOwner_TG', decided_at = now()\n  where id = $1::uuid\n  returning id\n), e as (\n  update system.exceptions\n  set status = 'rejected', resolved_at = now()\n  where id = $2::uuid\n  returning id\n)\ninsert into system.decision_ledger (exception_id, step, actor, summary, reason)\nvalues ($2::uuid, 'Owner Approval', 'human',\n  'Rejected by store owner via Telegram',\n  'Owner rejected ' || $3 || ' for reference ' || $4)\nreturning id, step, actor;",
+        "options": {
+          "queryReplacement": "={{ $('Claim Approval').item.json.approval_id }}, {{ $('Claim Approval').item.json.id }}, {{ $('Claim Approval').item.json.decision }}, {{ $('Claim Approval').item.json.ref_key }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1520,
+        96
+      ],
+      "id": "510f0978-0680-4a9b-8857-7831cb5e14e3",
+      "name": "Mark Rejected",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "359a3b57-985b-40f8-8a18-21e1a87519ca",
+              "leftValue": "={{ $json.data ? 'yes' : '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1072,
+        96
+      ],
+      "id": "432385b9-91f0-4e79-9a53-a5292073f7a7",
+      "name": "Answered?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with a as (\n  update system.approvals\n  set status = 'expired', decided_at = now()\n  where id = $1::uuid\n  returning id\n), e as (\n  update system.exceptions\n  set status = 'needs_human'\n  where id = $2::uuid\n  returning id\n)\ninsert into system.decision_ledger (exception_id, step, actor, summary, reason)\nvalues ($2::uuid, 'Owner Approval', 'rules',\n  'Approval timed out, escalated to human',\n  'No owner response for reference ' || $3)\nreturning id, step, actor;",
+        "options": {
+          "queryReplacement": "={{ $('Claim Approval').item.json.approval_id }}, {{ $('Claim Approval').item.json.id }}, {{ $('Claim Approval').item.json.ref_key }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1296,
+        288
+      ],
+      "id": "7c62e716-0944-4b22-a9ec-a4573ad91a67",
+      "name": "Mark Timeout",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select value::text::numeric as minutes from system.settings where tenant_id = 'demo' and key = 'approval_timeout_minutes';",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        624,
+        96
+      ],
+      "id": "0268ea7d-0c9b-4bee-bff1-97a28a1c7d9e",
+      "name": "Get Timeout",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Get Owner ID (Approval)').first().json.value }}",
+        "text": "=⏰ تذكير: طلب موافقة انتهت مهلته ومحتاج تدخل بشري النوع: {{ $('Claim Approval').first().json.type }} المرجع: {{ $('Claim Approval').first().json.ref_key }} المبلغ: {{ $('Claim Approval').first().json.amount }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        288
+      ],
+      "id": "53acbc80-8227-4bd6-9e52-78bb309b6380",
+      "name": "Remind Owner",
+      "webhookId": "6ed62cda-fc82-4551-87b6-3ebdf224bb76",
+      "credentials": {
+        "telegramApi": {
+          "id": "rDmryyOVgvETsniF",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -48,
+        288
+      ],
+      "id": "210afb0f-c546-4ef6-b502-55f84c49281f",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -48,
+        -96
+      ],
+      "id": "393df649-35bb-4e92-92e3-c23f3a4fe0e0",
+      "name": "When Executed by Another Workflow"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Claim Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Approval": {
+      "main": [
+        [
+          {
+            "node": "Get Owner ID (Approval)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Owner ID (Approval)": {
+      "main": [
+        [
+          {
+            "node": "Get Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Owner": {
+      "main": [
+        [
+          {
+            "node": "Answered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Mark Approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answered?": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Timeout": {
+      "main": [
+        [
+          {
+            "node": "Ask Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Timeout": {
+      "main": [
+        [
+          {
+            "node": "Remind Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Claim Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "03f6a19e-d3ef-44a1-9b5b-03e954380f07",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7e17d0f25c03b9df57d9f8711f3fccc32dd7805b0cb1274d182c04568d67a1fe"
+  },
+  "nodeGroups": [],
+  "id": "mVwG5tqKLSxkyZl9",
+  "tags": []
+}

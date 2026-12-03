@@ -1,0 +1,174 @@
+{
+  "name": "W2b - Watchdog",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "cd5e185b-6aa6-4478-96fd-f388d5f1eee5",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(ROUND((EXTRACT(EPOCH FROM (now() - MAX(created_at))) / 60)::numeric, 1), 9999)::float AS minutes_since\nFROM system.decision_ledger\nWHERE tenant_id = 'demo' AND step = 'reconciliation_run';\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        224,
+        0
+      ],
+      "id": "96333bb3-5cd3-4d07-9003-a8ae11b9cb2f",
+      "name": "Check Last Run",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "a5380f4c-d8e8-4313-9a99-3ae5ff3901b4",
+              "leftValue": "={{ $json.minutes_since }}",
+              "rightValue": 15,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ],
+      "id": "4659814e-b45f-4b00-9d0a-2c39c2dc16cc",
+      "name": "Stale?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT value->>'owner_telegram_id' AS owner_chat_id\nFROM system.settings\nWHERE tenant_id = 'demo' AND key = 'channels';\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        -80
+      ],
+      "id": "1d81a403-6560-4e57-bf1b-787332b06a23",
+      "name": "Load Owner Chat ID",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Load Owner Chat ID').first().json.owner_chat_id }}",
+        "text": "=ExceptionDesk alert | W2 reconciliation has not run for {{ $('Check Last Run').first().json.minutes_since }} minutes. Check that W2 is published and running.",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -80
+      ],
+      "id": "018b1f53-3127-4eef-ba99-e8bb3eec615b",
+      "name": "Send Watchdog Alert",
+      "credentials": {
+        "telegramApi": {
+          "id": "4O5E1aZx41Kb4ZNA",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Last Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Last Run": {
+      "main": [
+        [
+          {
+            "node": "Stale?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale?": {
+      "main": [
+        [
+          {
+            "node": "Load Owner Chat ID",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Load Owner Chat ID": {
+      "main": [
+        [
+          {
+            "node": "Send Watchdog Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "kPDlG14kxAXtVIKw"
+  },
+  "tags": []
+}

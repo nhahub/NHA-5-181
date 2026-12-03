@@ -1,0 +1,128 @@
+{
+  "name": "check",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "product_id"
+            },
+            {
+              "name": "quantity",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -96,
+        0
+      ],
+      "id": "0539ac4f-9fbe-43d0-81d7-b69310ee085b",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select qty, (qty >= $2::int) as available\nfrom store.stock\nwhere product_id = $1;",
+        "options": {
+          "queryReplacement": "={{ $json.product_id }}, {{ $json.quantity }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        80,
+        0
+      ],
+      "id": "c98be7e8-a105-45d5-b394-d3151376fe40",
+      "name": "read stock",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e8fee9ef-339b-4aff-8d0a-5aad8b327efc",
+              "name": "=available",
+              "value": "={{ $json.available ?? false }}",
+              "type": "boolean"
+            },
+            {
+              "id": "f3b78a6b-bf1b-447e-995b-6f01d69dab34",
+              "name": "current_qty",
+              "value": "={{ $json.qty ?? null }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        304,
+        0
+      ],
+      "id": "75344316-c34c-4385-9217-d859d011e90b",
+      "name": "shape output"
+    }
+  ],
+  "pinData": {
+    "When Executed by Another Workflow": [
+      {
+        "json": {
+          "product_id": "prod_mouse",
+          "quantity": 1
+        }
+      }
+    ]
+  },
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "read stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "read stock": {
+      "main": [
+        [
+          {
+            "node": "shape output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "cc745c3f-3790-4f56-aa0e-9f4c12f739a6",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7e17d0f25c03b9df57d9f8711f3fccc32dd7805b0cb1274d182c04568d67a1fe"
+  },
+  "nodeGroups": [],
+  "id": "eycoA9dnSsyEczgK",
+  "tags": []
+}

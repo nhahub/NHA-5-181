@@ -1,0 +1,585 @@
+{
+  "name": "W1 - Event Intake",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "1b31f9bd-567c-4a89-a32b-6c3921ee8e93",
+      "name": "Webhook",
+      "webhookId": "f1d78e03-aefc-4de6-8da1-0d2314c0d439"
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "value": "={{ JSON.stringify($json.body) }}",
+        "dataPropertyName": "computed_signature"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "4a699bd4-69cc-4b09-94b0-e74a6cb5ebf7",
+      "name": "Compute Signature",
+      "credentials": {
+        "crypto": {
+          "id": "m3HLgYQwBLf3IU9S",
+          "name": "Crypto account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "0eac42c6-c1ee-4cba-89dd-3979c3dae18e",
+              "leftValue": "={{ $('Webhook').item.json.headers['x-signature'] }}",
+              "rightValue": "={{ $json.computed_signature }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ],
+      "id": "edf92e3f-08bb-48e1-b58f-d5b2c36fa983",
+      "name": "Signature Valid?"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"error\": \"invalid signature\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        96
+      ],
+      "id": "33c0540b-02f5-41c8-b328-a72a44846b90",
+      "name": "Reject 401"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": true }",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        -96
+      ],
+      "id": "61fae948-dcb1-440d-8672-00970b75c386",
+      "name": "Accept 200"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $('Webhook').first().json.body;\nconst required = ['event_id', 'type', 'source', 'occurred_at', 'data'];\nconst missing = required.filter(k => b[k] === undefined || b[k] === null || b[k] === '');\nif (missing.length) {\n  throw new Error('Missing fields: ' + missing.join(', '));\n}\nreturn [{\n  json: {\n    event_id: String(b.event_id),\n    tenant_id: b.tenant_id || 'demo',\n    type: b.type,\n    source: b.source,\n    occurred_at: b.occurred_at,\n    data: JSON.stringify(b.data)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -96
+      ],
+      "id": "3fe7ecc5-1e62-466d-ad38-d0b460efb334",
+      "name": "Normalize Event"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.events (event_id, tenant_id, type, source, occurred_at, data)\nVALUES ($1, $2, $3, $4, $5, $6::jsonb)\nON CONFLICT (event_id) DO NOTHING\nRETURNING event_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.event_id, $json.tenant_id, $json.type, $json.source, $json.occurred_at, $json.data] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1120,
+        -96
+      ],
+      "id": "abf78063-d04b-4070-b5fe-67296d3df191",
+      "name": "Store Event",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "1d6dc1d8-09e8-4cfd-ba72-d16b521a3965",
+              "leftValue": "={{ $json.event_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "58d2028c-ba9c-46b9-aec7-7b95e29c2146",
+      "name": "New Event?"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": true, \"status\": \"stored\" }",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2400,
+        -128
+      ],
+      "id": "93c69c99-992f-4df3-99cc-c4ea4d41d56c",
+      "name": "Stored 200"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": true, \"status\": \"duplicate\" }",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "85b4fd89-01c5-4b06-9a6b-702b704aad31",
+      "name": "Duplicate 200"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.type === 'order.created' && $json.d.payment_method === 'cod' }}",
+                    "rightValue": "={{ $json.type === 'order.created' && $json.d.payment_method === 'cod' }}  ← Boolean is true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    },
+                    "id": "e4a493d5-3b57-449a-83d2-21e9901d93a3"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "COD Order Created"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "f3efa46d-3e1f-4cd7-99e4-347a5b74ec79",
+                    "leftValue": "={{ $json.type === 'delivery.delivered' }}",
+                    "rightValue": "={{ $json.type === 'delivery.delivered' }}  ← Boolean is true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Courier Delivered"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1792,
+        -160
+      ],
+      "id": "8de7e7f3-1028-4c8c-acae-010083d8312d",
+      "name": "Route by Event Type"
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $('Normalize Event').first().json;\nlet d = {};\ntry {\n  d = typeof e.data === 'string' ? JSON.parse(e.data) : (e.data || {});\n} catch (err) {\n  d = {};\n}\nreturn [{ json: { event_id: e.event_id, type: e.type, d } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        -144
+      ],
+      "id": "2f34f03e-dfc6-4cd3-be8a-bec8f81e15a1",
+      "name": "Parse Event Data"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2080,
+        -256
+      ],
+      "id": "42cbc48d-905c-4b22-945d-3cb2fa012580",
+      "name": "Start W7 (placeholder)"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2064,
+        -48
+      ],
+      "id": "4c41c9aa-fc80-40ee-b558-38b1a7294d0f",
+      "name": "Record COD Delivery (placeholder)"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "1837d5a7-122f-4491-a116-96f3abf29038",
+              "leftValue": "={{ Math.abs(Date.now() - new Date($('Webhook').item.json.body.occurred_at).getTime()) < 5 * 60 * 1000 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        560,
+        -224
+      ],
+      "id": "18e04b8b-f62a-4ebf-a36b-546d1205da6e",
+      "name": "Fresh Event?"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"error\": \"stale event\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        784,
+        -224
+      ],
+      "id": "a99b4679-85a2-4148-a232-dcd38e9a1a72",
+      "name": "Reject Stale 401"
+    }
+  ],
+  "pinData": {
+    "Compute Signature": [
+      {
+        "json": {
+          "headers": {
+            "x-signature": "fcdaa2fe73c490dd9ef6ac196860502047822cb58f9d88adf1ea587662749182"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "event_id": "evt_judy_cod_1",
+            "tenant_id": "demo",
+            "type": "order.created",
+            "source": "store_api",
+            "occurred_at": "2026-11-18T19:00:00Z",
+            "data": {
+              "order_id": "ord_test_cod",
+              "customer_id": "cust_104",
+              "total_amount": 650,
+              "payment_method": "cod"
+            }
+          },
+          "computed_signature": "cda633edfbf85dd05f8cce031511cdff273f9291506a8fc63d77e4b13b364232"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Compute Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Fresh Event?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept 200": {
+      "main": [
+        [
+          {
+            "node": "Normalize Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Event": {
+      "main": [
+        [
+          {
+            "node": "Store Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Event": {
+      "main": [
+        [
+          {
+            "node": "New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Event?": {
+      "main": [
+        [
+          {
+            "node": "Parse Event Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Duplicate 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stored 200": {
+      "main": [
+        []
+      ]
+    },
+    "Parse Event Data": {
+      "main": [
+        [
+          {
+            "node": "Route by Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Event Type": {
+      "main": [
+        [
+          {
+            "node": "Start W7 (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record COD Delivery (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stored 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start W7 (placeholder)": {
+      "main": [
+        [
+          {
+            "node": "Stored 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record COD Delivery (placeholder)": {
+      "main": [
+        [
+          {
+            "node": "Stored 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fresh Event?": {
+      "main": [
+        [
+          {
+            "node": "Accept 200",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Stale 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "kPDlG14kxAXtVIKw",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "334f7377-b468-42ee-b21d-9d3c069331b0",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ae60ba39da11813f41e2134900de9e7e170827bfbb9ad15f9b2c2c11c9220bdc"
+  },
+  "nodeGroups": [],
+  "id": "K0wpF1VYLeepcjbT",
+  "tags": []
+}
