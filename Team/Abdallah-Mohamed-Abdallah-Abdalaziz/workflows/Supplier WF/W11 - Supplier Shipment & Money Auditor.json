@@ -1,0 +1,377 @@
+{
+  "name": "W11 - Supplier Shipment & Money Auditor",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "ExceptionDesk — Supplier Shipment Check-In",
+        "formDescription": "Enter the Purchase Order ID and the actual quantity delivered by the supplier (enter 0 if the order never arrived).",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Purchase Order ID",
+              "placeholder": "e.g. po_261120063849_tch",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Actual Received Quantity",
+              "fieldType": "number",
+              "placeholder": "Enter 0 if nothing arrived",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Inspection Notes",
+              "placeholder": "Optional: damaged boxes, late arrival, missing carton..."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -640,
+        -64
+      ],
+      "id": "3330cb17-c444-459e-afb0-1641da098f96",
+      "name": "Shipment Arrival Form",
+      "webhookId": "84d90e28-253d-4a75-8fe8-fca242fde51d"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "supplier-delivery",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        144
+      ],
+      "id": "8b5e7c1a-c2bd-4fb8-8b5b-d776e1b52505",
+      "name": "Dashboard Delivery Webhook",
+      "webhookId": "w11-supplier-delivery-hook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ch AS (\n  SELECT COALESCE(value->>'owner_email', 'abdallah1intel1@gmail.com') AS owner_email\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'channels'\n  LIMIT 1\n)\nSELECT\n  po.id AS po_id,\n  po.product_id,\n  s.name AS product_name,\n  s.qty AS current_stock,\n  po.ordered_qty,\n  po.unit_cost,\n  po.total_amount,\n  po.status AS current_po_status,\n  sup.id AS supplier_id,\n  sup.name AS supplier_name,\n  sup.email AS supplier_email,\n  sp.id AS spay_id,\n  sp.status AS current_payment_status,\n  ch.owner_email,\n  $2::int AS input_received_qty,\n  COALESCE(NULLIF($3, ''), 'Checked in via warehouse form') AS input_notes\nFROM store.purchase_orders po\nJOIN store.stock s ON s.product_id = po.product_id\nJOIN store.suppliers sup ON sup.id = po.supplier_id\nLEFT JOIN store.supplier_payments sp ON sp.purchase_order_id = po.id\nLEFT JOIN ch ON true\nWHERE po.id = TRIM($1)\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [String($json['Purchase Order ID'] || $json.body?.po_id || $json.po_id || ''), Number($json['Actual Received Quantity'] ?? $json.body?.received_qty ?? $json.received_qty ?? 0), String($json['Inspection Notes'] || $json.body?.notes || '')] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -384,
+        32
+      ],
+      "id": "405fdda3-a3c2-409c-88bf-5aefeaf997a3",
+      "name": "Load PO & Payment Details",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-po-valid",
+              "leftValue": "={{ $json.po_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -144,
+        32
+      ],
+      "id": "272ebfe3-53db-423d-a16f-4992a67da9b6",
+      "name": "PO Exists?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-shortage-or-missing",
+              "leftValue": "={{ Number($json.input_received_qty) < Number($json.ordered_qty) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        96,
+        -16
+      ],
+      "id": "7cfe1faf-82ff-4c4c-98ef-991b1e8fd320",
+      "name": "Shortage or Non-Delivery?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH calc AS (\n  SELECT\n    ($2::int - $3::int) AS missing_qty,\n    (($2::int - $3::int) * $4::numeric) AS discrepancy_amt,\n    CASE WHEN $3::int = 0 THEN 'disputed' ELSE 'qty_mismatch' END AS new_po_status\n),\nupd_po AS (\n  UPDATE store.purchase_orders\n  SET\n    received_qty = $3::int,\n    discrepancy_amount = calc.discrepancy_amt,\n    status = calc.new_po_status,\n    received_at = CASE WHEN $3::int > 0 THEN now() ELSE NULL END,\n    notes = COALESCE(notes, '') || ' | Audit: received ' || $3::int || '/' || $2::int || '. ' || $6\n  FROM calc\n  WHERE id = $1\n  RETURNING id, status, received_qty, discrepancy_amount\n),\nupd_stock AS (\n  UPDATE store.stock\n  SET qty = qty + $3::int\n  WHERE product_id = $5\n  RETURNING product_id, qty AS new_stock_qty\n),\nupd_pay AS (\n  UPDATE store.supplier_payments\n  SET status = 'held_dispute'\n  WHERE purchase_order_id = $1\n  RETURNING id, status AS payment_status, amount\n)\nSELECT\n  upd_po.id AS po_id,\n  upd_po.status AS po_status,\n  upd_po.received_qty,\n  upd_po.discrepancy_amount,\n  calc.missing_qty,\n  upd_stock.new_stock_qty,\n  upd_pay.id AS spay_id,\n  upd_pay.payment_status,\n  upd_pay.amount AS held_amount\nFROM upd_po\nCROSS JOIN calc\nCROSS JOIN upd_stock\nLEFT JOIN upd_pay ON true;",
+        "options": {
+          "queryReplacement": "={{ [$json.po_id, Number($json.ordered_qty), Number($json.input_received_qty), Number($json.unit_cost), $json.product_id, $json.input_notes] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        352,
+        -144
+      ],
+      "id": "e04c739f-2f0d-487a-add9-e86e5bffae8e",
+      "name": "Freeze Payment & Flag Discrepancy",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Load PO & Payment Details').item.json.supplier_email }}",
+        "subject": "={{ ($json.received_qty === 0 ? '🚨 Non-Delivery Dispute' : '⚠️ Quantity Shortage Dispute') + ' — PO #' + $json.po_id + ' (' + $('Load PO & Payment Details').item.json.product_name + ')' }}",
+        "emailType": "text",
+        "message": "={{ 'Hello ' + $('Load PO & Payment Details').item.json.supplier_name + ',\\n\\nOur warehouse inspection recorded a discrepancy on Purchase Order #' + $json.po_id + ':\\n\\n- Product: ' + $('Load PO & Payment Details').item.json.product_name + ' (' + $('Load PO & Payment Details').item.json.product_id + ')\\n- Billed / Ordered Quantity: ' + $('Load PO & Payment Details').item.json.ordered_qty + ' units\\n- Actual Received Quantity: ' + $json.received_qty + ' units\\n- Missing Quantity: ' + $json.missing_qty + ' units\\n- Unit Cost: ' + $('Load PO & Payment Details').item.json.unit_cost + ' EGP\\n- Financial Discrepancy / Credit Owed: ' + $json.discrepancy_amount + ' EGP\\n- Payment Status: HELD IN DISPUTE (' + ($json.held_amount || $('Load PO & Payment Details').item.json.total_amount) + ' EGP frozen until resolved)\\n- Warehouse Notes: ' + $('Load PO & Payment Details').item.json.input_notes + '\\n\\nPlease confirm dispatch of the missing ' + $json.missing_qty + ' units or issue an updated credit invoice of ' + $json.discrepancy_amount + ' EGP before we release payment.\\n\\nRegards,\\nExceptionDesk Finance & Inventory Control' }}",
+        "options": {
+          "ccList": "={{ $('Load PO & Payment Details').item.json.owner_email }}"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        608,
+        -144
+      ],
+      "id": "f2653c6b-47c6-4edc-b545-68b1aa432723",
+      "name": "Email Dispute Notice to Supplier",
+      "webhookId": "ccd2a69f-98dd-4da0-983a-ab956b65beba",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "S7eD5e1ombtEkBCX",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  'demo',\n  NULL,\n  $1,\n  'rules',\n  $2,\n  $3\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Freeze Payment & Flag Discrepancy').item.json.received_qty === 0 ? 'Supplier Non-Delivery Dispute' : 'Supplier Quantity Mismatch', ($('Freeze Payment & Flag Discrepancy').item.json.received_qty === 0 ? 'NON-DELIVERY on PO ' : 'SHORTAGE on PO ') + $('Freeze Payment & Flag Discrepancy').item.json.po_id + ': received ' + $('Freeze Payment & Flag Discrepancy').item.json.received_qty + '/' + $('Load PO & Payment Details').item.json.ordered_qty + ' units of ' + $('Load PO & Payment Details').item.json.product_name + '. Held ' + ($('Freeze Payment & Flag Discrepancy').item.json.held_amount || $('Load PO & Payment Details').item.json.total_amount) + ' EGP in dispute (shortage value: ' + $('Freeze Payment & Flag Discrepancy').item.json.discrepancy_amount + ' EGP)', 'Supplier ' + $('Load PO & Payment Details').item.json.supplier_name + ' failed full delivery; payment frozen (held_dispute) and dispute email sent'] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        -144
+      ],
+      "id": "e80b9346-513c-42d1-a864-2f1e6d0f7ff3",
+      "name": "Log Dispute to Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd_po AS (\n  UPDATE store.purchase_orders\n  SET\n    received_qty = $2::int,\n    discrepancy_amount = 0,\n    status = 'received',\n    received_at = now(),\n    notes = COALESCE(notes, '') || ' | Verified full delivery (' || $2::int || ' units). ' || $4\n  WHERE id = $1\n  RETURNING id, status, received_qty\n),\nupd_stock AS (\n  UPDATE store.stock\n  SET qty = qty + $2::int\n  WHERE product_id = $3\n  RETURNING product_id, qty AS new_stock_qty\n),\nupd_pay AS (\n  UPDATE store.supplier_payments\n  SET\n    status = 'paid',\n    reference_no = COALESCE(reference_no, 'AUTO-SETTLE-' || to_char(now(), 'YYMMDDHH24MISS'))\n  WHERE purchase_order_id = $1\n  RETURNING id, status AS payment_status, amount\n)\nSELECT\n  upd_po.id AS po_id,\n  upd_po.status AS po_status,\n  upd_po.received_qty,\n  upd_stock.new_stock_qty,\n  upd_pay.id AS spay_id,\n  upd_pay.payment_status,\n  upd_pay.amount AS paid_amount\nFROM upd_po\nCROSS JOIN upd_stock\nLEFT JOIN upd_pay ON true;",
+        "options": {
+          "queryReplacement": "={{ [$json.po_id, Number($json.input_received_qty), $json.product_id, $json.input_notes] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        352,
+        112
+      ],
+      "id": "c1ad505e-7fbc-44fe-b1f9-45d94b675c1b",
+      "name": "Release Payment & Update Stock",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  'demo',\n  NULL,\n  'Shipment Verified & Paid',\n  'human',\n  $1,\n  $2\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ ['Verified full delivery of PO ' + $json.po_id + ' (' + $json.received_qty + ' units of ' + $('Load PO & Payment Details').item.json.product_name + ', new stock: ' + $json.new_stock_qty + ') and released payment of ' + ($json.paid_amount || $('Load PO & Payment Details').item.json.total_amount) + ' EGP', 'Warehouse confirmed 100% of ordered units arrived from ' + $('Load PO & Payment Details').item.json.supplier_name] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        608,
+        112
+      ],
+      "id": "9bef6572-cf62-491d-8187-0be5535f9104",
+      "name": "Log Full Settlement to Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Shipment Arrival Form": {
+      "main": [
+        [
+          {
+            "node": "Load PO & Payment Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dashboard Delivery Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load PO & Payment Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load PO & Payment Details": {
+      "main": [
+        [
+          {
+            "node": "PO Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PO Exists?": {
+      "main": [
+        [
+          {
+            "node": "Shortage or Non-Delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shortage or Non-Delivery?": {
+      "main": [
+        [
+          {
+            "node": "Freeze Payment & Flag Discrepancy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Payment & Update Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Freeze Payment & Flag Discrepancy": {
+      "main": [
+        [
+          {
+            "node": "Email Dispute Notice to Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Dispute Notice to Supplier": {
+      "main": [
+        [
+          {
+            "node": "Log Dispute to Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Payment & Update Stock": {
+      "main": [
+        [
+          {
+            "node": "Log Full Settlement to Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "7f4472d0-7910-4dae-8d83-c0c312d7048a",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a52e0bcec55519b738ee9a7740bccc7c794d19f574e3f8c6f5a2aad65eb4adcb"
+  },
+  "nodeGroups": [],
+  "id": "kb8RPBy5L8ZEX8nz",
+  "tags": []
+}

@@ -1,0 +1,648 @@
+{
+  "name": "W10 - Low-Stock & Owner Approval",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -816,
+        -320
+      ],
+      "id": "055e7902-d597-4394-bd8d-a5bc6491a094",
+      "name": "Manual Test Trigger"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -816,
+        -160
+      ],
+      "id": "532253a0-1c7a-47e6-ae24-bc67c429f8f4",
+      "name": "Hourly Stock Check"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ch AS (\n  SELECT\n    COALESCE(value->>'owner_email', 'abdallah1intel1@gmail.com') AS owner_email\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'channels'\n  LIMIT 1\n)\nSELECT\n  so.tenant_id,\n  so.product_id,\n  so.product_name,\n  so.current_stock,\n  so.reorder_point,\n  so.reorder_qty,\n  so.cost_price,\n  (so.reorder_qty * so.cost_price) AS estimated_total,\n  so.supplier_id,\n  so.supplier_name,\n  so.supplier_email,\n  so.payment_terms,\n  so.lead_time_days,\n  ch.owner_email\nFROM system.supplier_overview so\nLEFT JOIN ch ON true\nWHERE so.tenant_id = 'demo'\n  AND so.is_low_stock = true\n  AND so.supplier_id IS NOT NULL\n  AND NOT EXISTS (\n    SELECT 1\n    FROM store.purchase_orders po\n    WHERE po.tenant_id = so.tenant_id\n      AND po.product_id = so.product_id\n      AND po.status IN ('draft', 'sent')\n  );",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -576,
+        -240
+      ],
+      "id": "7d1d7674-14b7-486d-96da-e5bd875c2079",
+      "name": "Find Low-Stock Products",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-low-stock-exists",
+              "leftValue": "={{ $json.product_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -336,
+        -240
+      ],
+      "id": "3181bbdc-b925-43c4-8530-5aa62dbb3165",
+      "name": "Has Low-Stock Items?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ids AS (\n  SELECT\n    'po_' || to_char(now(), 'YYMMDDHH24MISS') || '_' || right($1, 3) AS po_id,\n    'spay_' || to_char(now(), 'YYMMDDHH24MISS') || '_' || right($1, 3) AS spay_id\n),\nnew_po AS (\n  INSERT INTO store.purchase_orders (\n    id, tenant_id, supplier_id, product_id, ordered_qty, unit_cost, total_amount, status, notes\n  )\n  SELECT\n    ids.po_id,\n    'demo',\n    $2,\n    $1,\n    $3::int,\n    $4::numeric,\n    ($3::int * $4::numeric),\n    'draft',\n    $6\n  FROM ids\n  RETURNING *\n),\nnew_pay AS (\n  INSERT INTO store.supplier_payments (\n    id, tenant_id, purchase_order_id, supplier_id, amount, currency, payment_type, method, status\n  )\n  SELECT\n    ids.spay_id,\n    'demo',\n    new_po.id,\n    new_po.supplier_id,\n    new_po.total_amount,\n    'EGP',\n    CASE WHEN $5 = 'prepaid' THEN 'advance' ELSE 'full_settlement' END,\n    'bank_transfer',\n    'pending'\n  FROM new_po\n  CROSS JOIN ids\n  RETURNING *\n)\nSELECT\n  new_po.id AS po_id,\n  new_po.ordered_qty,\n  new_po.unit_cost,\n  new_po.total_amount,\n  new_po.status AS po_status,\n  new_pay.id AS spay_id,\n  new_pay.payment_type,\n  new_pay.status AS payment_status\nFROM new_po\nCROSS JOIN new_pay;",
+        "options": {
+          "queryReplacement": "={{ [$json.product_id, $json.supplier_id, Number($json.reorder_qty), Number($json.cost_price), $json.payment_terms || 'net_15', 'Auto-restock draft: stock (' + $json.current_stock + ') <= reorder point (' + $json.reorder_point + ').'] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -96,
+        -304
+      ],
+      "id": "88c256b1-0d5b-4df5-af00-b392947be86e",
+      "name": "Create Draft PO & Supplier Payment",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  'demo',\n  NULL,\n  'Draft PO Created',\n  'rules',\n  $1,\n  $2\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ ['Created draft PO ' + $json.po_id + ' for ' + $('Find Low-Stock Products').item.json.product_name + ' (' + $json.ordered_qty + ' units, ' + $json.total_amount + ' EGP) — awaiting owner approval', 'Stock (' + $('Find Low-Stock Products').item.json.current_stock + ') <= reorder point (' + $('Find Low-Stock Products').item.json.reorder_point + '); supplier: ' + $('Find Low-Stock Products').item.json.supplier_name] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        144,
+        -304
+      ],
+      "id": "c953a56d-6d1b-4448-b55f-a8e1cc100dab",
+      "name": "Log Draft PO to Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Find Low-Stock Products').item.json.owner_email }}",
+        "subject": "={{ '⚠️ Approval Needed: Restock PO #' + $('Create Draft PO & Supplier Payment').item.json.po_id + ' (' + $('Find Low-Stock Products').item.json.product_name + ')' }}",
+        "message": "={{ '<div style=\"font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px;\"><h2 style=\"color: #0f172a; margin-top: 0;\">⚠️ Low-Stock Restock Approval</h2><p style=\"color: #334155;\">Inventory dropped below the reorder threshold. Review the draft Purchase Order below before we email the supplier:</p><table style=\"width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;\"><tr><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;\">Draft PO ID</td><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: bold;\">' + $('Create Draft PO & Supplier Payment').item.json.po_id + '</td></tr><tr><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;\">Product</td><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: bold;\">' + $('Find Low-Stock Products').item.json.product_name + ' (' + $('Find Low-Stock Products').item.json.product_id + ')</td></tr><tr><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;\">Current Stock</td><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #dc2626; font-weight: bold;\">' + $('Find Low-Stock Products').item.json.current_stock + ' units (Reorder Point: ' + $('Find Low-Stock Products').item.json.reorder_point + ')</td></tr><tr><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;\">Supplier</td><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0;\">' + $('Find Low-Stock Products').item.json.supplier_name + ' (' + $('Find Low-Stock Products').item.json.supplier_email + ')</td></tr><tr><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; color: #64748b;\">Restock Qty</td><td style=\"padding: 8px; border-bottom: 1px solid #e2e8f0; font-weight: bold;\">' + $('Create Draft PO & Supplier Payment').item.json.ordered_qty + ' units @ ' + $('Create Draft PO & Supplier Payment').item.json.unit_cost + ' EGP</td></tr><tr><td style=\"padding: 8px; color: #64748b;\">Total Deal Cost</td><td style=\"padding: 8px; font-weight: bold; font-size: 16px; color: #0f172a;\">' + $('Create Draft PO & Supplier Payment').item.json.total_amount + ' EGP (' + $('Create Draft PO & Supplier Payment').item.json.payment_type + ')</td></tr></table><div style=\"margin-top: 24px; text-align: center;\"><a href=\"http://localhost:5678/webhook/po-decision?po_id=' + $('Create Draft PO & Supplier Payment').item.json.po_id + '&action=approve\" style=\"display: inline-block; background-color: #16a34a; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 6px; font-weight: bold; margin-right: 12px;\">✅ Approve & Send to Supplier</a><a href=\"http://localhost:5678/webhook/po-decision?po_id=' + $('Create Draft PO & Supplier Payment').item.json.po_id + '&action=reject\" style=\"display: inline-block; background-color: #dc2626; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 6px; font-weight: bold;\">❌ Reject / Cancel PO</a></div></div>' }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        384,
+        -304
+      ],
+      "id": "14faf9cb-9dc3-46e2-9db2-e83b2f0e82cd",
+      "name": "Send Approval Email to Owner",
+      "webhookId": "dac57bc2-0843-49b6-91e4-3ca4ba45ce43",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "S7eD5e1ombtEkBCX",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "path": "po-decision",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -816,
+        128
+      ],
+      "id": "e04601d9-abcd-4928-bb4d-375a810971ff",
+      "name": "Owner Button Webhook",
+      "webhookId": "w10-po-decision-hook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  po.id AS po_id,\n  po.product_id,\n  s.name AS product_name,\n  po.ordered_qty,\n  po.unit_cost,\n  po.total_amount,\n  po.status AS po_status,\n  sup.id AS supplier_id,\n  sup.name AS supplier_name,\n  sup.email AS supplier_email,\n  sup.payment_terms,\n  sup.lead_time_days,\n  COALESCE(sp.payment_type, 'full_settlement') AS payment_type\nFROM store.purchase_orders po\nJOIN store.stock s ON s.product_id = po.product_id\nJOIN store.suppliers sup ON sup.id = po.supplier_id\nLEFT JOIN store.supplier_payments sp ON sp.purchase_order_id = po.id\nWHERE po.id = $1\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.query.po_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -576,
+        128
+      ],
+      "id": "43d19bd1-e915-49a4-8ab7-5323622fc6d5",
+      "name": "Load PO & Supplier Details",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-draft",
+              "leftValue": "={{ $json.po_status }}",
+              "rightValue": "draft",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -336,
+        128
+      ],
+      "id": "eab0b2fc-eb40-452d-89ad-7624085cdc74",
+      "name": "Is Valid Draft PO?"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ '<html><body style=\"font-family: Arial, sans-serif; text-align: center; padding: 60px;\"><h2>ℹ️ Purchase Order Already Processed</h2><p>PO <b>' + ($json.po_id || $('Owner Button Webhook').item.json.query.po_id) + '</b> is currently marked as <b>' + ($json.po_status || 'not found') + '</b>.</p></body></html>' }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -96,
+        304
+      ],
+      "id": "9e6c02f3-b97d-4a6c-b1d4-935bbc911000",
+      "name": "Respond Already Processed"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-owner-approved",
+              "leftValue": "={{ $('Owner Button Webhook').item.json.query.action }}",
+              "rightValue": "approve",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        64
+      ],
+      "id": "71b9990b-df11-4bef-a609-683072eff629",
+      "name": "Owner Approved?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE store.purchase_orders\nSET status = 'sent',\n    notes = COALESCE(notes, '') || ' | Approved by owner via email.'\nWHERE id = $1\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$('Load PO & Supplier Details').item.json.po_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        144,
+        -64
+      ],
+      "id": "56b9202b-ea61-4dea-9248-09ccf566b19c",
+      "name": "Mark PO Sent",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Load PO & Supplier Details').item.json.supplier_email }}",
+        "subject": "={{ 'Official Purchase Order #' + $('Load PO & Supplier Details').item.json.po_id + ' - ' + $('Load PO & Supplier Details').item.json.product_name }}",
+        "emailType": "text",
+        "message": "={{ 'Hello ' + $('Load PO & Supplier Details').item.json.supplier_name + ',\\n\\nOur store management has approved the following Purchase Order. Please proceed with dispatch:\\n\\n- Purchase Order ID: ' + $('Load PO & Supplier Details').item.json.po_id + '\\n- Product: ' + $('Load PO & Supplier Details').item.json.product_name + ' (' + $('Load PO & Supplier Details').item.json.product_id + ')\\n- Ordered Quantity: ' + $('Load PO & Supplier Details').item.json.ordered_qty + ' units\\n- Unit Cost: ' + $('Load PO & Supplier Details').item.json.unit_cost + ' EGP\\n- Total Amount: ' + $('Load PO & Supplier Details').item.json.total_amount + ' EGP\\n- Payment Terms: ' + $('Load PO & Supplier Details').item.json.payment_terms + ' (' + $('Load PO & Supplier Details').item.json.payment_type + ')\\n- Expected Lead Time: ' + $('Load PO & Supplier Details').item.json.lead_time_days + ' days\\n\\nPlease reply with your delivery tracking confirmation.\\n\\nBest regards,\\nExceptionDesk Procurement' }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        384,
+        -64
+      ],
+      "id": "6afe1461-b0b0-45d6-8f6d-e0fcac282c11",
+      "name": "Email PO to Supplier",
+      "webhookId": "89f54319-c7b2-4d98-8292-f94b348c0cb2",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "S7eD5e1ombtEkBCX",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  'demo',\n  NULL,\n  'PO Approved & Sent',\n  'human',\n  $1,\n  $2\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ ['Owner approved PO ' + $('Load PO & Supplier Details').item.json.po_id + ' and emailed supplier ' + $('Load PO & Supplier Details').item.json.supplier_name + ' (' + $('Load PO & Supplier Details').item.json.ordered_qty + ' units, ' + $('Load PO & Supplier Details').item.json.total_amount + ' EGP)', 'Owner clicked Approve button in restock notification email'] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        624,
+        -64
+      ],
+      "id": "b1bd4b70-27f3-4d13-bad0-e06d017708f5",
+      "name": "Log Approval to Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ '<html><body style=\"font-family: Arial, sans-serif; text-align: center; padding: 60px; background: #f8fafc;\"><div style=\"max-width: 480px; margin: auto; background: white; padding: 32px; border-radius: 12px; border: 1px solid #e2e8f0;\"><h2 style=\"color: #16a34a;\">✅ Purchase Order Approved & Sent!</h2><p>PO <b>' + $('Load PO & Supplier Details').item.json.po_id + '</b> for <b>' + $('Load PO & Supplier Details').item.json.product_name + '</b> (' + $('Load PO & Supplier Details').item.json.ordered_qty + ' units) has been emailed to <b>' + $('Load PO & Supplier Details').item.json.supplier_name + '</b> and logged in the Decision Ledger.</p></div></body></html>' }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        864,
+        -64
+      ],
+      "id": "04e067a0-d604-458d-b5cc-d020d2073c8f",
+      "name": "Respond Approved HTML"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cancelled_po AS (\n  UPDATE store.purchase_orders\n  SET status = 'cancelled',\n      notes = COALESCE(notes, '') || ' | Rejected by owner via email.'\n  WHERE id = $1\n  RETURNING id\n)\nDELETE FROM store.supplier_payments\nWHERE purchase_order_id = $1 AND status = 'pending';",
+        "options": {
+          "queryReplacement": "={{ [$('Load PO & Supplier Details').item.json.po_id] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        144,
+        160
+      ],
+      "id": "b49f4bc6-5ca5-4dbd-8973-2a0a63170f68",
+      "name": "Cancel PO & Pending Payment",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  'demo',\n  NULL,\n  'PO Rejected',\n  'human',\n  $1,\n  $2\n)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ ['Owner rejected draft PO ' + $('Load PO & Supplier Details').item.json.po_id + ' for ' + $('Load PO & Supplier Details').item.json.product_name + '; supplier was NOT emailed', 'Owner clicked Reject button in restock notification email'] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        384,
+        160
+      ],
+      "id": "a9f855af-c0e0-41e2-a931-cc9d0d408fb3",
+      "name": "Log Rejection to Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "F82MhY8w9P3JP7Ia",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ '<html><body style=\"font-family: Arial, sans-serif; text-align: center; padding: 60px; background: #f8fafc;\"><div style=\"max-width: 480px; margin: auto; background: white; padding: 32px; border-radius: 12px; border: 1px solid #e2e8f0;\"><h2 style=\"color: #dc2626;\">❌ Purchase Order Cancelled</h2><p>Draft PO <b>' + $('Load PO & Supplier Details').item.json.po_id + '</b> was cancelled. No email was sent to the supplier, and the decision has been logged.</p></div></body></html>' }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        160
+      ],
+      "id": "68ecf2aa-66d0-4455-8840-157ca06e74fc",
+      "name": "Respond Rejected HTML"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Find Low-Stock Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hourly Stock Check": {
+      "main": [
+        [
+          {
+            "node": "Find Low-Stock Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Low-Stock Products": {
+      "main": [
+        [
+          {
+            "node": "Has Low-Stock Items?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Low-Stock Items?": {
+      "main": [
+        [
+          {
+            "node": "Create Draft PO & Supplier Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Draft PO & Supplier Payment": {
+      "main": [
+        [
+          {
+            "node": "Log Draft PO to Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Draft PO to Ledger": {
+      "main": [
+        [
+          {
+            "node": "Send Approval Email to Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner Button Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load PO & Supplier Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load PO & Supplier Details": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Draft PO?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Draft PO?": {
+      "main": [
+        [
+          {
+            "node": "Owner Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Already Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner Approved?": {
+      "main": [
+        [
+          {
+            "node": "Mark PO Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancel PO & Pending Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark PO Sent": {
+      "main": [
+        [
+          {
+            "node": "Email PO to Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email PO to Supplier": {
+      "main": [
+        [
+          {
+            "node": "Log Approval to Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Approval to Ledger": {
+      "main": [
+        [
+          {
+            "node": "Respond Approved HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancel PO & Pending Payment": {
+      "main": [
+        [
+          {
+            "node": "Log Rejection to Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Rejection to Ledger": {
+      "main": [
+        [
+          {
+            "node": "Respond Rejected HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "128841c7-b819-49f4-8bb2-a060fd3bc986",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a52e0bcec55519b738ee9a7740bccc7c794d19f574e3f8c6f5a2aad65eb4adcb"
+  },
+  "nodeGroups": [],
+  "id": "rBUzc6IV61wZZFEh",
+  "tags": []
+}

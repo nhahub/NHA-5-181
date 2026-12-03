@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  @apply text-hull-300 font-display antialiased;
+  background-color: #0a0d12;
+  background-image:
+    radial-gradient(ellipse 1200px 600px at 50% -10%, rgba(79, 168, 224, 0.08), transparent 60%),
+    radial-gradient(ellipse 800px 500px at 100% 100%, rgba(53, 217, 168, 0.05), transparent 60%);
+  background-attachment: fixed;
+}
+
+.tabular-figures {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #333f50; border-radius: 8px; }
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
