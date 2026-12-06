@@ -1,0 +1,98 @@
+{
+  "name": "Chaos_03 - Oversell Stock Fault",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chaos-oversell",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -112,
+        -48
+      ],
+      "id": "1ea2483f-cd64-4621-9ed6-048869534749",
+      "name": "Webhook",
+      "webhookId": "6a3c5149-7733-4f56-9830-991a7fa2c78f"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        336,
+        -48
+      ],
+      "id": "f3042828-0a4f-4c95-9b8a-44a0e811bb56",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH new_pay AS (\n  INSERT INTO store.payments (id, tenant_id, customer_id, amount, currency, method, status, provider_ref, metadata)\n  VALUES (\n    'pay_over_' || substr(md5(random()::text), 1, 6),\n    'demo', 'cust_103', 2500.00, 'EGP', 'card', 'succeeded',\n    'paymob_over_' || substr(md5(random()::text), 1, 5),\n    '{\"product_id\": \"prod_watch\", \"quantity\": 1}'::jsonb\n  )\n  RETURNING id\n),\nneg_stock AS (\n  UPDATE store.stock\n  SET qty = CASE WHEN qty >= 0 THEN -1 ELSE qty - 1 END\n  WHERE product_id = 'prod_watch'\n  RETURNING qty\n)\nINSERT INTO store.orders (id, tenant_id, customer_id, product_id, quantity, total_amount, payment_id, status, payment_method)\nSELECT\n  'ord_over_' || substr(md5(random()::text), 1, 6),\n  'demo', 'cust_103', 'prod_watch', 1, 2500.00, new_pay.id, 'confirmed', 'card'\nFROM new_pay\nRETURNING id AS created_oversell_order_id, payment_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        112,
+        -48
+      ],
+      "id": "2740ccc9-9782-4910-b50d-5d94db06aa3d",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "z4TAdDUWgjFVsRNx",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ff5a18b2-0375-4ca6-8851-283f51d85609",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7f635c925118a25d6c0fe3b995314cdf649f1d220015760173bc212ac618ddf1"
+  },
+  "nodeGroups": [],
+  "id": "Qw0sicoN7KsRK4It",
+  "tags": []
+}

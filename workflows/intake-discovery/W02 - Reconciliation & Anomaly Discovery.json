@@ -1,0 +1,566 @@
+{
+  "name": "W02 - Reconciliation & Anomaly Discovery",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        224,
+        80
+      ],
+      "id": "d814a1fc-3484-4fe7-b685-28b51b8e15a7",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-reconciliation",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        -96
+      ],
+      "id": "865c463d-d31b-47e5-bf2c-b95a70b1d5ce",
+      "name": "Webhook",
+      "webhookId": "3cb44a57-06b1-4666-9e2f-1acd9f20b9c4"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH flags AS (\n  SELECT value AS feat\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'features'\n),\ngrace AS (\n  SELECT COALESCE((value #>> '{}')::INT, 10) AS mins\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'payment_grace_minutes'\n),\ndetected AS (\n  SELECT\n    p.tenant_id,\n    'payment_without_order'::TEXT AS type,\n    p.id AS ref_key,\n    'high'::TEXT AS severity,\n    p.amount,\n    jsonb_build_object(\n      'payment_id', p.id,\n      'customer_id', p.customer_id,\n      'product_id', p.metadata->>'product_id',\n      'quantity', COALESCE((p.metadata->>'quantity')::INT, 1),\n      'provider_ref', p.provider_ref,\n      'payment_created_at', p.created_at\n    ) AS payload\n  FROM store.payments p\n  CROSS JOIN grace g\n  CROSS JOIN flags f\n  LEFT JOIN store.orders o ON o.payment_id = p.id\n  WHERE COALESCE((f.feat->>'payment_without_order')::BOOLEAN, true) = true\n    AND p.status = 'succeeded'\n    AND o.id IS NULL\n    AND p.created_at < now() - (g.mins || ' minutes')::INTERVAL\n)\nINSERT INTO system.exceptions (tenant_id, type, ref_key, severity, amount, payload)\nSELECT tenant_id, type, ref_key, severity, amount, payload\nFROM detected\nON CONFLICT (tenant_id, type, ref_key) DO NOTHING\nRETURNING *;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        -208
+      ],
+      "id": "1d15952c-6d07-40cb-8f7e-5baed6fb6692",
+      "name": "Discover payment_without_order",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH flags AS (\n  SELECT value AS feat\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'features'\n),\ndetected AS (\n  SELECT\n    s.tenant_id,\n    'oversell'::TEXT AS type,\n    COALESCE(latest_ord.id, s.product_id) AS ref_key,\n    'high'::TEXT AS severity,\n    COALESCE(latest_ord.total_amount, s.price * ABS(s.qty)) AS amount,\n    jsonb_build_object(\n      'product_id', s.product_id,\n      'product_name', s.name,\n      'current_qty', s.qty,\n      'latest_order_id', latest_ord.id,\n      'payment_id', latest_ord.payment_id,\n      'customer_id', latest_ord.customer_id\n    ) AS payload\n  FROM store.stock s\n  CROSS JOIN flags f\n  LEFT JOIN LATERAL (\n    SELECT o.id, o.payment_id, o.customer_id, o.total_amount\n    FROM store.orders o\n    WHERE o.product_id = s.product_id\n      AND o.status NOT IN ('cancelled')\n    ORDER BY o.created_at DESC\n    LIMIT 1\n  ) latest_ord ON true\n  WHERE COALESCE((f.feat->>'oversell')::BOOLEAN, true) = true\n    AND s.qty < 0\n)\nINSERT INTO system.exceptions (tenant_id, type, ref_key, severity, amount, payload)\nSELECT tenant_id, type, ref_key, severity, amount, payload\nFROM detected\nON CONFLICT (tenant_id, type, ref_key) DO NOTHING\nRETURNING *;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        -16
+      ],
+      "id": "9971ba7a-1da5-4d43-b306-2ba1d1e81cb7",
+      "name": "Discover oversell",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH flags AS (\n  SELECT value AS feat\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'features'\n),\ndup_groups AS (\n  SELECT\n    tenant_id, customer_id, product_id, quantity,\n    COUNT(*) AS dup_count,\n    array_agg(id ORDER BY created_at ASC) AS order_ids,\n    array_agg(payment_id ORDER BY created_at ASC) AS payment_ids,\n    MAX(total_amount) AS single_order_amount\n  FROM store.orders\n  WHERE created_at > now() - interval '1 day'\n    AND status NOT IN ('cancelled')\n  GROUP BY tenant_id, customer_id, product_id, quantity\n  HAVING COUNT(*) > 1\n),\nexpanded AS (\n  SELECT\n    tenant_id, customer_id, product_id, quantity, dup_count, order_ids, single_order_amount,\n    unnest(order_ids[2:]) AS dup_order_id,\n    unnest(payment_ids[2:]) AS dup_payment_id\n  FROM dup_groups\n)\nINSERT INTO system.exceptions (tenant_id, type, ref_key, severity, amount, payload)\nSELECT\n  e.tenant_id,\n  'duplicate_order'::TEXT AS type,\n  e.dup_order_id AS ref_key,\n  'medium'::TEXT AS severity,\n  e.single_order_amount AS amount,\n  jsonb_build_object(\n    'customer_id', e.customer_id,\n    'product_id', e.product_id,\n    'quantity', e.quantity,\n    'duplicate_count', e.dup_count,\n    'all_order_ids', e.order_ids,\n    'duplicate_order_id', e.dup_order_id,\n    'duplicate_payment_id', e.dup_payment_id\n  ) AS payload\nFROM expanded e\nCROSS JOIN flags f\nWHERE COALESCE((f.feat->>'duplicate_order')::BOOLEAN, true) = true\nON CONFLICT (tenant_id, type, ref_key) DO NOTHING\nRETURNING *;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        656,
+        160
+      ],
+      "id": "fe2085b5-b61b-4d7b-bad3-8e6b6c267535",
+      "name": "Discover duplicate_order",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH flags AS (\n  SELECT value AS feat\n  FROM system.settings\n  WHERE tenant_id = 'demo' AND key = 'features'\n),\ndetected AS (\n  SELECT\n    o.tenant_id,\n    'cod_unremitted_cash'::TEXT AS type,\n    o.id AS ref_key,\n    'high'::TEXT AS severity,\n    o.total_amount AS amount,\n    jsonb_build_object(\n      'order_id', o.id,\n      'payment_id', o.payment_id,\n      'customer_id', o.customer_id,\n      'product_id', o.product_id,\n      'delivered_at', o.delivered_at\n    ) AS payload\n  FROM store.orders o\n  CROSS JOIN flags f\n  LEFT JOIN store.payments p ON p.id = o.payment_id\n  WHERE COALESCE((f.feat->>'cod_unremitted_cash')::BOOLEAN, true) = true\n    AND o.payment_method = 'cod'\n    AND o.status = 'delivered'\n    AND o.delivered_at < now() - interval '24 hours'\n    AND (p.id IS NULL OR p.status <> 'succeeded')\n)\nINSERT INTO system.exceptions (tenant_id, type, ref_key, severity, amount, payload)\nSELECT tenant_id, type, ref_key, severity, amount, payload\nFROM detected\nON CONFLICT (tenant_id, type, ref_key) DO NOTHING\nRETURNING *;\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        656,
+        320
+      ],
+      "id": "96a3dd99-d4fa-4295-b682-5d3c2a48cf78",
+      "name": "Discover cod_unremitted_cash",
+      "credentials": {
+        "postgres": {
+          "id": "4Z9NKTQyNvGKCRi9",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "1627ba02-d2ed-426c-ad1f-bb4d965e18b3",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        912,
+        48
+      ],
+      "id": "be558e26-c39b-41a7-9b6a-6503dbf2ca53",
+      "name": "Is New?"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "sA8yYFcZH4sf6q9u",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/sA8yYFcZH4sf6q9u",
+          "cachedResultName": "Tool_06 - Write Decision Ledger"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tenant_id": "={{ $json.tenant_id }}",
+            "exception_id": "={{ String($json.id) }}",
+            "step": "detected",
+            "actor": "rules",
+            "summary": "={{ $json.type + ' detected: ' + $json.ref_key + ', amount ' + $json.amount }}",
+            "reason": "Detected by reconciliation rules"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "exception_id",
+              "displayName": "exception_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "step",
+              "displayName": "step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "actor",
+              "displayName": "actor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "tenant_id",
+              "displayName": "tenant_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1216,
+        -64
+      ],
+      "id": "3754ac94-2872-4757-a02a-4a07f2e19273",
+      "name": "Log Detection"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_W3_ID",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "exception_id": "={{ $json.id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "exception_id",
+              "displayName": "exception_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1440,
+        -64
+      ],
+      "id": "8f1977f6-c8fc-46c8-a81b-a2347da3180b",
+      "name": "Call W3"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "9cc00107-8197-4fe0-96cb-b6d60f63d559",
+              "leftValue": "={{ $json.headers['x-admin-key'] }}",
+              "rightValue": "exceptiondesk-admin-2026",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        -96
+      ],
+      "id": "6a2671b6-66e8-4f20-9697-896d4355cd5e",
+      "name": "Check Admin Key"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "sA8yYFcZH4sf6q9u",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/sA8yYFcZH4sf6q9u",
+          "cachedResultName": "Tool_06 - Write Decision Ledger"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tenant_id": "demo",
+            "exception_id": "",
+            "step": "reconciliation_run",
+            "actor": "rules",
+            "summary": "W2 scheduled run started",
+            "reason": "heartbeat"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "exception_id",
+              "displayName": "exception_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "step",
+              "displayName": "step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "actor",
+              "displayName": "actor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "tenant_id",
+              "displayName": "tenant_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        448,
+        400
+      ],
+      "id": "c63668d8-9837-4ae2-a62a-5d29b29458de",
+      "name": "Log Heartbeat"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Discover payment_without_order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover oversell",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover duplicate_order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover cod_unremitted_cash",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check Admin Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover payment_without_order": {
+      "main": [
+        [
+          {
+            "node": "Is New?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover oversell": {
+      "main": [
+        [
+          {
+            "node": "Is New?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover duplicate_order": {
+      "main": [
+        [
+          {
+            "node": "Is New?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discover cod_unremitted_cash": {
+      "main": [
+        [
+          {
+            "node": "Is New?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New?": {
+      "main": [
+        [
+          {
+            "node": "Log Detection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Detection": {
+      "main": [
+        [
+          {
+            "node": "Call W3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Admin Key": {
+      "main": [
+        [
+          {
+            "node": "Discover payment_without_order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover oversell",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover duplicate_order",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discover cod_unremitted_cash",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "kPDlG14kxAXtVIKw",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "b19593b6-d783-4c59-a42d-e7a876c25646",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ae60ba39da11813f41e2134900de9e7e170827bfbb9ad15f9b2c2c11c9220bdc"
+  },
+  "nodeGroups": [],
+  "id": "BoHDQAWFmYSs3hPt",
+  "tags": []
+}

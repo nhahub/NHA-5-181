@@ -1,0 +1,209 @@
+{
+  "name": "Sim_01 - Checkout Event Simulator",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "=sim-checkout",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -112,
+        -48
+      ],
+      "id": "32b6c08e-3b14-4f3b-82ec-1bdd3bf43a85",
+      "name": "Webhook",
+      "webhookId": "540f6317-d3b5-4991-8872-6b18903a7286"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1008,
+        -48
+      ],
+      "id": "54c9db19-3ea4-43c4-a562-3a3dac020727",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH item AS (\n  SELECT product_id, price FROM store.stock WHERE product_id = $2::text\n),\nnew_pay AS (\n  INSERT INTO store.payments (id, tenant_id, customer_id, amount, currency, method, status, provider_ref, metadata)\n  SELECT\n    'pay_sim_' || substr(md5(random()::text), 1, 6),\n    'demo', $1::text, item.price * $3::int, 'EGP', $4::text,\n    CASE WHEN $4::text = 'cod' THEN 'pending' ELSE 'succeeded' END,\n    'sim_' || substr(md5(random()::text), 1, 6),\n    jsonb_build_object('product_id', $2::text, 'quantity', $3::int)\n  FROM item\n  RETURNING id, amount\n)\nINSERT INTO store.orders (id, tenant_id, customer_id, product_id, quantity, total_amount, payment_id, status, payment_method)\nSELECT\n  'ord_sim_' || substr(md5(random()::text), 1, 6),\n  'demo', $1::text, $2::text, $3::int, new_pay.amount, new_pay.id,\n  CASE WHEN $4::text = 'cod' THEN 'pending' ELSE 'confirmed' END,\n  $4::text\nFROM new_pay\nRETURNING id AS order_id, customer_id, product_id, quantity, payment_method, total_amount, payment_id;",
+        "options": {
+          "queryReplacement": "=={{ [ $json.body.customer_id, $json.body.product_id, $json.body.quantity, $json.body.payment_method ?? 'card' ] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        112,
+        -48
+      ],
+      "id": "14d13767-3bde-452d-9484-844362f218e7",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "z4TAdDUWgjFVsRNx",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const o = $input.first().json;\nconst reqBody = $('Webhook').first().json.body ?? {};\n\nconst body = {\n  event_id: `evt_sim_${o.order_id}`,\n  tenant_id: \"demo\",\n  type: \"order.created\",\n  source: \"store_api\",\n  occurred_at: new Date().toISOString(),\n  data: {\n    order_id: o.order_id,\n    customer_id: o.customer_id,\n    product_id: o.product_id ?? reqBody.product_id,\n    quantity: Number(o.quantity ?? reqBody.quantity ?? 1),\n    payment_method: o.payment_method,\n    total_amount: Number(o.total_amount)\n  }\n};\n\nreturn [{ json: { ...o, body_string: JSON.stringify(body) } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        -48
+      ],
+      "id": "efceb5e8-9919-40a2-ae14-474b54f36265",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "value": "={{ $json.body_string }}",
+        "dataPropertyName": "signature"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        560,
+        -48
+      ],
+      "id": "47e07ad1-b84e-4f1c-aed2-7f44a12c2239",
+      "name": "Crypto"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "ngrok-skip-browser-warning",
+              "value": "=true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body_string }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        784,
+        -48
+      ],
+      "id": "b58a5484-cd3e-4685-a221-895c787a5708",
+      "name": "HTTP Request",
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {
+    "Crypto": [
+      {
+        "json": {
+          "name": "First item",
+          "code": 1
+        }
+      },
+      {
+        "json": {
+          "name": "Second item",
+          "code": 2
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Crypto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crypto": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5371e9de-c8c4-4c00-82be-dc9446d05016",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7f635c925118a25d6c0fe3b995314cdf649f1d220015760173bc212ac618ddf1"
+  },
+  "nodeGroups": [],
+  "id": "W9TLscbUJB7FQaCM",
+  "tags": []
+}

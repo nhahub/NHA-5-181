@@ -1,0 +1,66 @@
+{
+  "name": "Tool_06 - Write Decision Ledger",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "ab8e183c-e54c-4113-9891-89161f8f5429",
+      "name": "Execute Sub-workflow Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system.decision_ledger (tenant_id, exception_id, step, actor, summary, reason)\nVALUES (\n  COALESCE(NULLIF($1, ''), 'demo'),\n  NULLIF($2, '')::uuid,\n  COALESCE(NULLIF($3, ''), 'Audit Log'),\n  COALESCE(NULLIF($4, ''), 'rules'),\n  COALESCE(NULLIF($5, ''), 'Automated action'),\n  $6\n)\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_id ?? '', $json.exception_id ?? '', $json.step ?? '', $json.actor ?? '', $json.summary ?? '', $json.reason ?? ''] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        240,
+        0
+      ],
+      "id": "beee5f68-f96c-4e66-aaa7-a05ef8aeab02",
+      "name": "Insert Decision Ledger",
+      "credentials": {
+        "postgres": {
+          "id": "RtIM8pELHp9AUcL8",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Execute Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Insert Decision Ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "9143a9b0-0498-43f5-a116-b353856005c6",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}

@@ -1,0 +1,98 @@
+{
+  "name": "Chaos_02 - Duplicate Order Fault",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chaos-duplicate",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -112,
+        -48
+      ],
+      "id": "324a2988-c20e-4911-9609-07064f93a886",
+      "name": "Webhook",
+      "webhookId": "a052a8d3-5c13-429f-97ae-4147bcd5707c"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        336,
+        -48
+      ],
+      "id": "891d57e7-2f8a-4843-b875-c2d00aeff935",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p1 AS (\n  INSERT INTO store.payments (id, tenant_id, customer_id, amount, currency, method, status, provider_ref, metadata, created_at)\n  VALUES ('pay_d1_' || substr(md5(random()::text), 1, 5), 'demo', 'cust_101', 650.00, 'EGP', 'card', 'succeeded', 'pm_d1', '{\"product_id\": \"prod_hoodie\", \"quantity\": 1}'::jsonb, now() - interval '2 minutes')\n  RETURNING id\n),\np2 AS (\n  INSERT INTO store.payments (id, tenant_id, customer_id, amount, currency, method, status, provider_ref, metadata, created_at)\n  VALUES ('pay_d2_' || substr(md5(random()::text), 1, 5), 'demo', 'cust_101', 650.00, 'EGP', 'card', 'succeeded', 'pm_d2', '{\"product_id\": \"prod_hoodie\", \"quantity\": 1}'::jsonb, now() - interval '1 minute')\n  RETURNING id\n),\no1 AS (\n  INSERT INTO store.orders (id, tenant_id, customer_id, product_id, quantity, total_amount, payment_id, status, payment_method, created_at)\n  SELECT 'ord_d1_' || substr(md5(random()::text), 1, 5), 'demo', 'cust_101', 'prod_hoodie', 1, 650.00, p1.id, 'confirmed', 'card', now() - interval '2 minutes' FROM p1\n  RETURNING id\n)\nINSERT INTO store.orders (id, tenant_id, customer_id, product_id, quantity, total_amount, payment_id, status, payment_method, created_at)\nSELECT 'ord_d2_' || substr(md5(random()::text), 1, 5), 'demo', 'cust_101', 'prod_hoodie', 1, 650.00, p2.id, 'confirmed', 'card', now() - interval '1 minute' FROM p2\nRETURNING id AS duplicate_order_id;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        112,
+        -48
+      ],
+      "id": "cd6f8726-4b22-49d0-bb1c-585b5c0fcc86",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "z4TAdDUWgjFVsRNx",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "712aff1c-fd2e-43f5-a4e6-071b6e661c11",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7f635c925118a25d6c0fe3b995314cdf649f1d220015760173bc212ac618ddf1"
+  },
+  "nodeGroups": [],
+  "id": "ZB7SmCHCoMdJBUdY",
+  "tags": []
+}
