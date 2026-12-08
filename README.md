@@ -25,13 +25,12 @@
 ```text
 ExceptionDesk/
 ├── README.md                                  # Setup, configuration, execution & API docs
-├── docs/                                      # Numbered graduation deliverables (01–06)
+├── docs/                                      # Graduation deliverables
 │   ├── 01_ Project Proposal.pdf               # Approved DEPI graduation project proposal
 │   ├── 02_Technical Documentation.md          # Complete engineering & workflow documentation
 │   ├── 03_User Operational Manual.md          # Step-by-step end-user operational manual
 │   ├── 04_Project Presentation.pdf            # Executive DEPI graduation slide deck
-│   ├── 05_Project Infographic 1.pdf           # System architecture infographic (Part 1)
-│   └── 06_Project Infographic 2.pdf           # Operational & KPI impact infographic (Part 2)
+│   └── 06_Project Infographic 2.pdf           # Executive architecture & team overview infographic
 ├── database/
 │   └── Schema and Settings.md                 # Dual-schema design (12 tables, 3 views, FKs & settings)
 ├── workflows/                                 # All 22 exported n8n workflow JSONs (by pipeline stage)
